@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Cyber Hand Snake</title>
+    
+    <!-- 引入 MediaPipe Hands 和 Camera Utils -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        /* CSS Reset & 基础样式 */
+        * {
+            box-sizing: border-box;
+            touch-action: none; /* 禁止移动端默认触摸行为 */
+        }
+
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #050505;
+            color: #fff;
+            font-family: 'Courier New', Courier, monospace;
+            overflow: hidden; /* 防止滚动 */
+            width: 100vw;
+            height: 100vh;
+        }
+
+        /* 游戏主画布 */
+        #game-canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        /* 摄像头预览窗口 (画中画风格) */
+        #camera-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 160px;
+            height: 120px;
+            border: 2px solid #0ff;
+            box-shadow: 0 0 10px #0ff;
+            border-radius: 8px;
+            overflow: hidden;
+            background: #000;
+            z-index: 10;
+            opacity: 0.8;
+            transition: opacity 0.3s;
+        }
+
+        /* 如果手指在控制区，稍微高亮预览窗口 */
+        #camera-container.active {
+            border-color: #f0f;
+            box-shadow: 0 0 15px #f0f;
+        }
+
+        /* 视频元素 (隐藏，只用于处理) */
+        #input_video {
+            display: none;
+        }
+
+        /* 预览画布 (绘制在画中画里) */
+        #preview_canvas {
+            width: 100%;
+            height: 100%;
+            /* 镜像翻转，让用户像照镜子一样自然 */
+            transform: scaleX(-1); 
+        }
+
+        /* UI 覆盖层 (开始菜单/游戏结束) */
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            background: rgba(0, 0, 0, 0.85);
+            backdrop-filter: blur(5px);
+            z-index: 20;
+            text-align: center;
+        }
+
+        h1 {
+            font-size: 3rem;
+            margin-bottom: 10px;
+            color: #0ff;
+            text-shadow: 0 0 20px #0ff, 0 0 40px #0aa;
+            text-transform: uppercase;
+            letter-spacing: 5px;
+        }
+
+        p {
+            font-size: 1.2rem;
+            color: #eee;
+            margin-bottom: 30px;
+            max-width: 80%;
+            line-height: 1.5;
+        }
+
+        .highlight {
+            color: #f0f;
+            font-weight: bold;
+        }
+
+        /* 霓虹按钮 */
+        button {
+            background: transparent;
+            color: #0ff;
+            border: 2px solid #0ff;
+            padding: 15px 40px;
+            font-size: 1.5rem;
+            font-family: inherit;
+            cursor: pointer;
+            text-transform: uppercase;
+            box-shadow: 0 0 15px rgba(0, 255, 255, 0.3);
+            transition: all 0.3s ease;
+            margin-top: 20px;
+        }
+
+        button:hover {
+            background: #0ff;
+            color: #000;
+            box-shadow: 0 0 30px #0ff;
+        }
+
+        button:disabled {
+            border-color: #555;
+            color: #555;
+            box-shadow: none;
+            cursor: not-allowed;
+        }
+
+        /* 分数板 */
+        #score-board {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            font-size: 1.5rem;
+            color: #fff;
+            z-index: 5;
+            text-shadow: 0 0 5px #fff;
+        }
+
+        /* 加载动画 */
+        .loader {
+            border: 4px solid #333;
+            border-top: 4px solid #0ff;
+            border-radius: 50%;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+            margin: 20px auto;
+            display: none;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        
+        /* 移动端适配 */
+        @media (max-width: 768px) {
+            #camera-container {
+                width: 120px;
+                height: 90px;
+                bottom: 10px;
+                right: 10px;
+            }
+            h1 { font-size: 2rem; }
+            p { font-size: 1rem; }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- 用于 MediaPipe 输入的隐藏视频元素 -->
+    <video id="input_video" playsinline></video>
+
+    <!-- 游戏主画面 -->
+    <canvas id="game-canvas"></canvas>
+
+    <!-- 左上角分数 -->
+    <div id="score-board">SCORE: <span id="score-val">0</span></div>
+
+    <!-- 右下角摄像头预览 -->
+    <div id="camera-container">
+        <canvas id="preview_canvas"></canvas>
+    </div>
+
+    <!-- UI 覆盖层 -->
+    <div id="ui-layer">
+        <h1>Neon Snake</h1>
+        <p>
+            使用 <span class="highlight">食指</span> 控制方向。<br>
+            想象屏幕中心有一个十字，手指在哪边蛇就往哪转。<br>
+            <small>PC & 移动端通用 | 需要摄像头权限</small>
+        </p>
+        <div class="loader" id="loader"></div>
+        <button id="start-btn">初始化系统</button>
+        <p id="status-text" style="margin-top: 15px; font-size: 0.9rem; color: #888;">等待启动...</p>
+    </div>
+
+<script>
+/**
+ * 游戏配置与全局状态
+ */
+const CONFIG = {
+    gridSize: 20, // 网格大小
+    gameSpeed: 100, // 游戏更新间隔 (ms)
+    colors: {
+        bg: '#050505',
+        grid: '#111',
+        snakeHead: '#fff',
+        snakeBody: '#0ff',
+        snakeGlow: '#0ff',
+        food: '#f0f',
+        foodGlow: '#f0f'
+    }
+};
+
+const STATE = {
+    isPlaying: false,
+    isGameOver: false,
+    score: 0,
+    handPosition: { x: 0.5, y: 0.5 }, // 归一化的手指坐标 (0-1)
+    lastHandPosition: { x: 0.5, y: 0.5 },
+    handDetected: false
+};
+
+// DOM 元素
+const canvas = document.getElementById('game-canvas');
+const ctx = canvas.getContext('2d');
+const previewCanvas = document.getElementById('preview_canvas');
+const previewCtx = previewCanvas.getContext('2d');
+const videoElement = document.getElementById('input_video');
+const uiLayer = document.getElementById('ui-layer');
+const startBtn = document.getElementById('start-btn');
+const statusText = document.getElementById('status-text');
+const scoreVal = document.getElementById('score-val');
+const loader = document.getElementById('loader');
+const cameraContainer = document.getElementById('camera-container');
+
+/**
+ * 游戏逻辑类
+ */
+class SnakeGame {
+    constructor() {
+        this.resize();
+        window.addEventListener('resize', () => this.resize());
+        
+        this.snake = [];
+        this.food = {};
+        this.direction = { x: 0, y: 0 }; // 当前移动方向
+        this.nextDirection = { x: 0, y: 0 }; // 下一步的缓冲方向
+        this.particles = []; // 粒子特效数组
+        
+        this.lastTime = 0;
+        this.accumulator = 0;
+        
+        this.reset();
+    }
+
+    resize() {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+        // 计算适应屏幕的网格列数和行数
+        this.cols = Math.floor(canvas.width / CONFIG.gridSize);
+        this.rows = Math.floor(canvas.height / CONFIG.gridSize);
+    }
+
+    reset() {
+        // 初始化蛇，在屏幕中心
+        const startX = Math.floor(this.cols / 2);
+        const startY = Math.floor(this.rows / 2);
+        this.snake = [
+            { x: startX, y: startY },
+            { x: startX, y: startY + 1 },
+            { x: startX, y: startY + 2 }
+        ];
+        this.direction = { x: 0, y: -1 }; // 初始向上
+        this.nextDirection = { x: 0, y: -1 };
+        this.spawnFood();
+        STATE.score = 0;
+        scoreVal.innerText = 0;
+        STATE.isGameOver = false;
+        STATE.isPlaying = true;
+    }
+
+    spawnFood() {
+        // 随机生成食物，确保不在蛇身上
+        let valid = false;
+        while (!valid) {
+            this.food = {
+                x: Math.floor(Math.random() * this.cols),
+                y: Math.floor(Math.random() * this.rows)
+            };
+            valid = !this.snake.some(segment => segment.x === this.food.x && segment.y === this.food.y);
+        }
+    }
+
+    // 处理来自手势的输入
+    handleInput() {
+        if (!STATE.handDetected) return;
+
+        // 虚拟摇杆逻辑
+        // 中心点是 (0.5, 0.5)
+        // dx, dy 是指尖相对于中心的偏移
+        const dx = STATE.handPosition.x - 0.5;
+        const dy = STATE.handPosition.y - 0.5;
+
+        // 死区阈值，防止微小抖动
+        const threshold = 0.05;
+
+        if (Math.abs(dx) < threshold && Math.abs(dy) < threshold) return;
+
+        // 判断是水平移动主导还是垂直移动主导
+        if (Math.abs(dx) > Math.abs(dy)) {
+            // 水平
+            if (dx < 0 && this.direction.x === 0) {
+                this.nextDirection = { x: -1, y: 0 }; // 左
+            } else if (dx > 0 && this.direction.x === 0) {
+                this.nextDirection = { x: 1, y: 0 }; // 右
+            }
+        } else {
+            // 垂直
+            if (dy < 0 && this.direction.y === 0) {
+                this.nextDirection = { x: 0, y: -1 }; // 上
+            } else if (dy > 0 && this.direction.y === 0) {
+                this.nextDirection = { x: 0, y: 1 }; // 下
+            }
+        }
+    }
+
+    update(deltaTime) {
+        if (!STATE.isPlaying || STATE.isGameOver) return;
+
+        this.accumulator += deltaTime;
+        
+        // 更新粒子
+        this.updateParticles();
+
+        // 限制游戏更新频率
+        if (this.accumulator > CONFIG.gameSpeed) {
+            this.accumulator -= CONFIG.gameSpeed;
+            
+            // 应用缓冲的方向
+            this.direction = this.nextDirection;
+
+            // 计算新蛇头
+            const head = this.snake[0];
+            const newHead = {
+                x: head.x + this.direction.x,
+                y: head.y + this.direction.y
+            };
+
+            // 碰撞检测：墙壁
+            if (newHead.x < 0 || newHead.x >= this.cols || newHead.y < 0 || newHead.y >= this.rows) {
+                this.gameOver();
+                return;
+            }
+
+            // 碰撞检测：自身
+            if (this.snake.some(segment => segment.x === newHead.x && segment.y === newHead.y)) {
+                this.gameOver();
+                return;
+            }
+
+            // 移动蛇
+            this.snake.unshift(newHead);
+
+            // 吃食物检测
+            if (newHead.x === this.food.x && newHead.y === this.food.y) {
+                STATE.score += 10;
+                scoreVal.innerText = STATE.score;
+                this.spawnParticles(newHead.x, newHead.y, CONFIG.colors.food);
+                this.spawnFood();
+            } else {
+                this.snake.pop(); // 没吃到食物，移除尾部
+            }
+        }
+    }
+
+    spawnParticles(x, y, color) {
+        // 简单的爆炸效果
+        const screenX = x * CONFIG.gridSize + CONFIG.gridSize/2;
+        const screenY = y * CONFIG.gridSize + CONFIG.gridSize/2;
+        
+        for(let i=0; i<8; i++) {
+            this.particles.push({
+                x: screenX,
+                y: screenY,
+                vx: (Math.random() - 0.5) * 4,
+                vy: (Math.random() - 0.5) * 4,
+                life: 1.0,
+                color: color
+            });
+        }
+    }
+
+    updateParticles() {
+        for (let i = this.particles.length - 1; i >= 0; i--) {
+            let p = this.particles[i];
+            p.x += p.vx;
+            p.y += p.vy;
+            p.life -= 0.05;
+            if(p.life <= 0) this.particles.splice(i, 1);
+        }
+    }
+
+    draw() {
+        // 1. 清空画布
+        ctx.fillStyle = CONFIG.colors.bg;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        // 2. 绘制网格 (赛博朋克风格背景)
+        ctx.strokeStyle = CONFIG.colors.grid;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = 0; x <= canvas.width; x += CONFIG.gridSize) {
+            ctx.moveTo(x, 0);
+            ctx.lineTo(x, canvas.height);
+        }
+        for (let y = 0; y <= canvas.height; y += CONFIG.gridSize) {
+            ctx.moveTo(0, y);
+            ctx.lineTo(canvas.width, y);
+        }
+        ctx.stroke();
+
+        // 3. 绘制摇杆中心辅助线 (仅当有手势时显示微弱提示)
+        if (STATE.handDetected && STATE.isPlaying) {
+            const cx = canvas.width / 2;
+            const cy = canvas.height / 2;
+            ctx.strokeStyle = 'rgba(0, 255, 255, 0.1)';
+            ctx.setLineDash([5, 5]);
+            ctx.beginPath();
+            ctx.moveTo(cx, 0); ctx.lineTo(cx, canvas.height);
+            ctx.moveTo(0, cy); ctx.lineTo(canvas.width, cy);
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        // 4. 绘制食物 (发光效果)
+        ctx.shadowBlur = 20;
+        ctx.shadowColor = CONFIG.colors.foodGlow;
+        ctx.fillStyle = CONFIG.colors.food;
+        ctx.beginPath();
+        ctx.arc(
+            this.food.x * CONFIG.gridSize + CONFIG.gridSize/2,
+            this.food.y * CONFIG.gridSize + CONFIG.gridSize/2,
+            CONFIG.gridSize/2 - 2, 0, Math.PI * 2
+        );
+        ctx.fill();
+        ctx.shadowBlur = 0; // 重置
+
+        // 5. 绘制蛇
+        ctx.shadowBlur = 15;
+        ctx.shadowColor = CONFIG.colors.snakeGlow;
+        
+        this.snake.forEach((segment, index) => {
+            const x = segment.x * CONFIG.gridSize;
+            const y = segment.y * CONFIG.gridSize;
+            
+            ctx.fillStyle = index === 0 ? CONFIG.colors.snakeHead : CONFIG.colors.snakeBody;
+            
+            // 蛇头稍微大一点，圆形
+            if (index === 0) {
+                ctx.beginPath();
+                ctx.arc(x + CONFIG.gridSize/2, y + CONFIG.gridSize/2, CONFIG.gridSize/2, 0, Math.PI*2);
+                ctx.fill();
+            } else {
+                ctx.fillRect(x + 1, y + 1, CONFIG.gridSize - 2, CONFIG.gridSize - 2);
+            }
+        });
+        ctx.shadowBlur = 0;
+
+        // 6. 绘制粒子
+        this.particles.forEach(p => {
+            ctx.globalAlpha = p.life;
+            ctx.fillStyle = p.color;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 3, 0, Math.PI*2);
+            ctx.fill();
+            ctx.globalAlpha = 1.0;
+        });
+
+        // 7. 绘制指尖指示器（仅在游戏区域显示一个光标）
+        if (STATE.handDetected && STATE.isPlaying) {
+            // 映射 0-1 到 屏幕坐标
+            // 注意：这里需要考虑镜像逻辑。我们在逻辑层已经处理了镜像，
+            // 但如果我想在屏幕上画出手指位置，也需要保持一致。
+            // STATE.handPosition.x 是 0-1 (如果用了 Selfie Mode, 左是0, 右是1)
+            const cursorX = STATE.handPosition.x * canvas.width;
+            const cursorY = STATE.handPosition.y * canvas.height;
+
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.5)';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(cursorX, cursorY, 20, 0, Math.PI*2);
+            ctx.stroke();
+            
+            // 绘制连接线到中心
+            ctx.strokeStyle = 'rgba(0, 255, 255, 0.2)';
+            ctx.beginPath();
+            ctx.moveTo(canvas.width/2, canvas.height/2);
+            ctx.lineTo(cursorX, cursorY);
+            ctx.stroke();
+        }
+    }
+
+    gameOver() {
+        STATE.isGameOver = true;
+        STATE.isPlaying = false;
+        
+        // 显示 UI
+        uiLayer.style.display = 'flex';
+        document.querySelector('h1').innerText = "GAME OVER";
+        startBtn.innerText = "重试";
+        statusText.innerText = `最终得分: ${STATE.score}`;
+        startBtn.onclick = () => {
+            uiLayer.style.display = 'none';
+            this.reset();
+        };
+    }
+    
+    loop(timestamp) {
+        const deltaTime = timestamp - this.lastTime;
+        this.lastTime = timestamp;
+
+        this.handleInput();
+        this.update(deltaTime);
+        this.draw();
+
+        requestAnimationFrame((t) => this.loop(t));
+    }
+
+    start() {
+        this.lastTime = performance.now();
+        this.reset();
+        this.loop(this.lastTime);
+    }
+}
+
+// 实例化游戏
+const game = new SnakeGame();
+
+/**
+ * MediaPipe Hands 设置
+ */
+function onResults(results) {
+    // 1. 清除并绘制预览图 (镜像翻转由 CSS 处理)
+    previewCtx.save();
+    previewCtx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+    previewCtx.drawImage(results.image, 0, 0, previewCanvas.width, previewCanvas.height);
+
+    if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+        STATE.handDetected = true;
+        cameraContainer.classList.add('active');
+
+        // 取第一只手
+        const landmarks = results.multiHandLandmarks[0];
+        
+        // 获取食指指尖 (Index Finger Tip: 索引 8)
+        const indexFinger = landmarks[8];
+
+        // 绘制骨架到预览图
+        drawConnectors(previewCtx, landmarks, HAND_CONNECTIONS, {color: '#00FF00', lineWidth: 2});
+        drawLandmarks(previewCtx, [indexFinger], {color: '#FF00FF', lineWidth: 4, radius: 4});
+
+        // 绘制准星
+        const x = indexFinger.x * previewCanvas.width;
+        const y = indexFinger.y * previewCanvas.height;
+        
+        previewCtx.strokeStyle = '#fff';
+        previewCtx.lineWidth = 2;
+        previewCtx.beginPath();
+        previewCtx.moveTo(x - 10, y); previewCtx.lineTo(x + 10, y);
+        previewCtx.moveTo(x, y - 10); previewCtx.lineTo(x, y + 10);
+        previewCtx.stroke();
+
+        // 更新全局状态 (平滑处理)
+        // MediaPipe 输出的 x 在自拍模式下：左侧是 0，右侧是 1 (如果开启 selfieMode: true)
+        // 注意：如果不开启 selfieMode，MediaPipe 输出的左侧是 1，右侧是 0。
+        // 我们会在初始化 Hands 时开启 selfieMode。
+        STATE.lastHandPosition = STATE.handPosition;
+        STATE.handPosition = { x: indexFinger.x, y: indexFinger.y };
+
+    } else {
+        STATE.handDetected = false;
+        cameraContainer.classList.remove('active');
+    }
+    previewCtx.restore();
+}
+
+/**
+ * 初始化系统
+ */
+const hands = new Hands({locateFile: (file) => {
+    return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+}});
+
+hands.setOptions({
+    maxNumHands: 1,
+    modelComplexity: 1, // 0: 性能优先, 1: 平衡
+    minDetectionConfidence: 0.5,
+    minTrackingConfidence: 0.5,
+    selfieMode: true // 关键：自动镜像坐标，让逻辑符合直觉
+});
+
+hands.onResults(onResults);
+
+// 摄像头设置
+let camera = null;
+
+startBtn.addEventListener('click', async () => {
+    startBtn.disabled = true;
+    startBtn.innerText = "启动摄像头...";
+    loader.style.display = 'block';
+    
+    try {
+        // 设置预览 Canvas 大小
+        previewCanvas.width = 320;
+        previewCanvas.height = 240;
+
+        camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+
+        await camera.start();
+        
+        // 启动成功
+        loader.style.display = 'none';
+        uiLayer.style.display = 'none';
+        
+        // 开始游戏循环
+        game.start();
+
+    } catch (error) {
+        console.error(error);
+        statusText.innerText = "无法访问摄像头，请检查权限 (确保使用 HTTPS)";
+        statusText.style.color = "red";
+        startBtn.innerText = "重试";
+        startBtn.disabled = false;
+        loader.style.display = 'none';
+    }
+});
+
+</script>
+</body>
+</html>
